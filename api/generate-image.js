@@ -7,10 +7,12 @@ const json = (res, status, body) => {
 const blobToDataUrl = async (blob) => {
   const bytes = Buffer.from(await blob.arrayBuffer());
   const mimeType = blob.type || 'image/png';
+  const base64 = bytes.toString('base64');
+
   return {
-    imageUrl: `data:${mimeType};base64,${bytes.toString('base64')}`,
+    imageUrl: `data:${mimeType};base64,${base64}`,
     mimeType,
-    base64: bytes.toString('base64'),
+    base64,
   };
 };
 
@@ -45,7 +47,7 @@ const parseImagePayload = async (payload) => {
   };
 };
 
-export default async function handler(req, res) {
+module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
     return json(res, 405, { error: 'Method not allowed' });
   }
@@ -96,4 +98,4 @@ export default async function handler(req, res) {
       error: error instanceof Error ? error.message : 'Image proxy failed.',
     });
   }
-}
+};

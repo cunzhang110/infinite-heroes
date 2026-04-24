@@ -4,7 +4,7 @@ const json = (res, status, body) => {
   res.end(JSON.stringify(body));
 };
 
-export default async function handler(req, res) {
+module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
     return json(res, 405, { error: 'Method not allowed' });
   }
@@ -59,4 +59,4 @@ export default async function handler(req, res) {
       error: error instanceof Error ? error.message : 'Gemini text proxy failed.',
     });
   }
-}
+};
