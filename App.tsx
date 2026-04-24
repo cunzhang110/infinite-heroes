@@ -5,7 +5,6 @@
 */
 
 import React, { useState, useRef } from 'react';
-import { GoogleGenAI } from '@google/genai';
 import jsPDF from 'jspdf';
 import { MAX_STORY_PAGES, BACK_COVER_PAGE, TOTAL_PAGES, INITIAL_PAGES, BATCH_SIZE, DECISION_PAGES, GENRES, TONES, LANGUAGES, ComicFace, Beat, Persona } from './types';
 import { Setup } from './Setup';
@@ -16,7 +15,6 @@ import { ApiKeyDialog } from './ApiKeyDialog';
 // --- Constants ---
 const MODEL_TEXT_NAME = 'gemini-3-pro-image-preview';
 const MODEL_IMAGE_GEN_NAME = 'gemini-3.1-flash-image-preview';
-const IMAGE_API_ENDPOINT = `https://api.302.ai/google/v1/models/${MODEL_IMAGE_GEN_NAME}`;
 
 const App: React.FC = () => {
   // --- API Key Hook ---
@@ -29,8 +27,6 @@ const App: React.FC = () => {
     setGeminiTextApiKey,
     setImageApiKey,
     missingServices,
-    getGeminiTextApiKey,
-    getImageApiKey,
     saveApiKeys,
   } = useApiKeys();
 
@@ -58,14 +54,6 @@ const App: React.FC = () => {
 
   const generatingPages = useRef(new Set<number>());
   const historyRef = useRef<ComicFace[]>([]);
-
-  // --- AI Helpers ---
-  // Helper to always get a fresh instance with the selected key
-  const getAI = () => {
-    const apiKey = getGeminiTextApiKey();
-    if (!apiKey) throw new Error("Missing Gemini text API key");
-    return new GoogleGenAI({ apiKey });
-  };
 
   const handleAPIError = (e: any) => {
     const msg = String(e);
@@ -99,54 +87,20 @@ const App: React.FC = () => {
     });
   };
 
-  const blobToDataUrl = (blob: Blob): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
+  const postJSON = async <T,>(url: string, body: Record<string, unknown>): Promise<T> => {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
     });
-  };
 
-  const normalizeRemoteImage = async (url: string) => {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Failed to fetch generated image: ${response.status}`);
+    const payload = await response.json().catch(() => ({}));
 
-    const blob = await response.blob();
-    const previewUrl = await blobToDataUrl(blob);
-
-    return {
-      previewUrl,
-      base64: previewUrl.split(',')[1],
-      mimeType: blob.type || 'image/png',
-    };
-  };
-
-  const parseImagePayload = async (payload: any) => {
-    const parts = payload?.candidates?.flatMap((candidate: any) => candidate?.content?.parts || []) || [];
-    const imagePart = parts.find((part: any) => part?.url || part?.b64_json || part?.inline_data?.data || part?.inlineData?.data);
-
-    if (!imagePart) throw new Error('Image payload did not contain an image part.');
-
-    if (imagePart.url) {
-      const remoteImage = await normalizeRemoteImage(imagePart.url);
-      return {
-        imageUrl: remoteImage.previewUrl,
-        base64: remoteImage.base64,
-        mimeType: remoteImage.mimeType,
-      };
+    if (!response.ok) {
+      throw new Error((payload as { error?: string })?.error || `Request failed with status ${response.status}`);
     }
 
-    const base64 = imagePart.b64_json || imagePart.inline_data?.data || imagePart.inlineData?.data;
-    const mimeType = imagePart.inline_data?.mime_type || imagePart.inlineData?.mimeType || 'image/png';
-
-    if (!base64) throw new Error('Image payload did not contain usable base64 image data.');
-
-    return {
-      imageUrl: `data:${mimeType};base64,${base64}`,
-      base64,
-      mimeType,
-    };
+    return payload as T;
   };
 
   const generateBeat = async (history: ComicFace[], isRightPage: boolean, pageNum: number, isDecisionPage: boolean): Promise<Beat> => {
@@ -253,9 +207,12 @@ OUTPUT STRICT JSON ONLY (No markdown formatting):
 }
 `;
     try {
-        const ai = getAI();
-        const res = await ai.models.generateContent({ model: MODEL_TEXT_NAME, contents: prompt, config: { responseMimeType: 'application/json' } });
-        let rawText = res.text || "{}";
+        const payload = await postJSON<{ text: string }>('/api/generate-beat', {
+          apiKey: geminiTextApiKey.trim(),
+          model: MODEL_TEXT_NAME,
+          prompt,
+        });
+        let rawText = payload.text || "{}";
         rawText = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
         
         const parsed = JSON.parse(rawText);
@@ -282,31 +239,12 @@ OUTPUT STRICT JSON ONLY (No markdown formatting):
   const generatePersona = async (desc: string): Promise<Persona> => {
       const style = selectedGenre === '自定义' ? "Modern American comic book art" : `${selectedGenre} comic`;
       try {
-          const apiKey = getImageApiKey();
-          if (!apiKey) throw new Error("Missing third-party image API key");
-
-          const response = await fetch(`${IMAGE_API_ENDPOINT}?response_format=url`, {
-              method: 'POST',
-              headers: {
-                  'Content-Type': 'application/json',
-                  'Authorization': `Bearer ${apiKey}`,
-              },
-              body: JSON.stringify({
-                  contents: [{
-                      role: 'user',
-                      parts: [{ text: `STYLE: Masterpiece ${style} character sheet, detailed ink, neutral background. FULL BODY. Character: ${desc}` }],
-                  }],
-                  generationConfig: {
-                      responseModalities: ['TEXT', 'IMAGE'],
-                      imageConfig: { aspectRatio: '1:1' },
-                  },
-              }),
+          const generatedImage = await postJSON<{ imageUrl: string; base64: string; mimeType: string }>('/api/generate-image', {
+              apiKey: imageApiKey.trim(),
+              model: MODEL_IMAGE_GEN_NAME,
+              parts: [{ text: `STYLE: Masterpiece ${style} character sheet, detailed ink, neutral background. FULL BODY. Character: ${desc}` }],
+              aspectRatio: '1:1',
           });
-
-          const payload = await response.json();
-          if (!response.ok) throw new Error(payload?.error?.message || `Image API request failed with status ${response.status}`);
-
-          const generatedImage = await parseImagePayload(payload);
 
           return {
               base64: generatedImage.base64,
@@ -321,9 +259,6 @@ OUTPUT STRICT JSON ONLY (No markdown formatting):
   };
 
   const generateImage = async (beat: Beat, type: ComicFace['type']): Promise<string> => {
-    const apiKey = getImageApiKey();
-    if (!apiKey) throw new Error("Missing third-party image API key");
-
     const parts: any[] = [];
     if (heroRef.current?.base64) {
         parts.push({ text: "REFERENCE 1 [HERO]:" });
@@ -353,28 +288,12 @@ OUTPUT STRICT JSON ONLY (No markdown formatting):
     parts.push({ text: promptText });
 
     try {
-        const response = await fetch(`${IMAGE_API_ENDPOINT}?response_format=url`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            contents: [{
-              role: 'user',
-              parts,
-            }],
-            generationConfig: {
-              responseModalities: ['TEXT', 'IMAGE'],
-              imageConfig: { aspectRatio: '2:3' },
-            },
-          }),
+        const generatedImage = await postJSON<{ imageUrl: string }>('/api/generate-image', {
+          apiKey: imageApiKey.trim(),
+          model: MODEL_IMAGE_GEN_NAME,
+          parts,
+          aspectRatio: '2:3',
         });
-
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload?.error?.message || `Image API request failed with status ${response.status}`);
-
-        const generatedImage = await parseImagePayload(payload);
         return generatedImage.imageUrl;
     } catch (e) { 
         handleAPIError(e);
